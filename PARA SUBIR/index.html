@@ -435,6 +435,28 @@ const crearBuscadorDeuda = cxc => {
     return null;
   };
 };
+const claveActivacionCliente = (id, nombre) => {
+  const cod = normalizeId(id);
+  if (cod && cod !== 'SN') return 'i:' + cod;
+  const nom = normalizeName(nombre);
+  return nom ? 'n:' + nom : '';
+};
+const clavesClientesConCompra = clientsMap => {
+  const neto = new Map();
+  Object.entries(clientsMap || {}).forEach(([id, c]) => {
+    const clave = claveActivacionCliente(id, c && c.nombre);
+    if (clave) neto.set(clave, (neto.get(clave) || 0) + (Number(c && c.monto) || 0));
+  });
+  const activos = new Set();
+  neto.forEach((m, clave) => {
+    if (m > 0) activos.add(clave);
+  });
+  return activos;
+};
+const clienteCarteraActivo = (c, activos) => {
+  const clave = claveActivacionCliente(c && c.idCliente, c && c.cliente);
+  return !!clave && activos.has(clave);
+};
 const crearBuscadorCartera = cartera => {
   const lista = Array.isArray(cartera) ? cartera : [];
   const porCodigo = new Map();
@@ -13583,7 +13605,7 @@ const VentasVendedorDashboard = ({
       ...p,
       cantidadClientes: p.clientesUnicos.size
     })).sort((a, b) => b.monto - a.monto);
-    const nombresClientesActivos = new Set(Object.values(clientsMap).filter(c => c.monto > 0).map(c => normalizeName(c.nombre)));
+    const clavesClientesActivos = clavesClientesConCompra(clientsMap);
     const prevMonthStr = getPreviousMonthStr(currentMonthStr);
     const prevMySales = sales.filter(s => {
       const sId = normalizeId(s.idVendedor);
@@ -13611,14 +13633,14 @@ const VentasVendedorDashboard = ({
       productos: productosUnicos.size,
       precioPromedio,
       ticketPromedio,
-      nombresClientesActivos
+      clavesClientesActivos
     };
   }, [sales, normUserId, userId, searchCliente, searchProducto, searchGrupo, currentMonthStr]);
   const carteraConEstado = useMemo(() => {
     let list = filtrarCarteraPorVendedor(cartera, userId);
     let listConEstado = list.map(c => ({
       ...c,
-      activo: stats.nombresClientesActivos.has(normalizeName(c.cliente))
+      activo: clienteCarteraActivo(c, stats.clavesClientesActivos)
     }));
     const conteos = {
       total: listConEstado.length,
@@ -13631,7 +13653,7 @@ const VentasVendedorDashboard = ({
       list: listConEstado,
       conteos
     };
-  }, [cartera, normUserId, userId, searchCliente, stats.nombresClientesActivos, filtroEstadoCliente]);
+  }, [cartera, normUserId, userId, searchCliente, stats.clavesClientesActivos, filtroEstadoCliente]);
   const myMeta = useMemo(() => {
     let meta = {
       monto: 0,
