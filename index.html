@@ -509,6 +509,30 @@
         // el caso normal en tiempo constante. El cruce difuso original queda como último
         // recurso para los registros que no calcen por índice, de modo que el resultado no
         // cambia: solo deja de pagarse el costo cuando no hace falta.
+        // Clientes con compra neta (después de devoluciones) de un conjunto de ventas, por CÓDIGO normalizado ("000197" = "197").
+        // Una venta sin código ("S/N") se identifica por nombre y solo sirve para un cliente de la cartera que tampoco tenga código:
+        // dos clientes con el mismo nombre y distinto código NUNCA se confunden (BIT-015).
+        const claveActivacionCliente = (id, nombre) => {
+            const cod = normalizeId(id);
+            if (cod && cod !== 'SN') return 'i:' + cod;
+            const nom = normalizeName(nombre);
+            return nom ? 'n:' + nom : '';
+        };
+        const clavesClientesConCompra = (clientsMap) => {
+            const neto = new Map();
+            Object.entries(clientsMap || {}).forEach(([id, c]) => {
+                const clave = claveActivacionCliente(id, c && c.nombre);
+                if (clave) neto.set(clave, (neto.get(clave) || 0) + (Number(c && c.monto) || 0));
+            });
+            const activos = new Set();
+            neto.forEach((m, clave) => { if (m > 0) activos.add(clave); });
+            return activos;
+        };
+        const clienteCarteraActivo = (c, activos) => {
+            const clave = claveActivacionCliente(c && c.idCliente, c && c.cliente);
+            return !!clave && activos.has(clave);
+        };
+
         const crearBuscadorCartera = (cartera) => {
             const lista = Array.isArray(cartera) ? cartera : [];
             const porCodigo = new Map();
@@ -10965,7 +10989,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                 const precioPromedio = totalUnidades > 0 ? totalMonto / totalUnidades : 0;
                 const ticketPromedio = totalPedidos > 0 ? totalMonto / totalPedidos : 0;
                 const listaProductos = Object.values(productosMap).map(p => ({ ...p, cantidadClientes: p.clientesUnicos.size })).sort((a, b) => b.monto - a.monto);
-                const nombresClientesActivos = new Set(Object.values(clientsMap).filter(c => c.monto > 0).map(c => normalizeName(c.nombre)));
+                const clavesClientesActivos = clavesClientesConCompra(clientsMap);
 
                 // Clientes mes anterior para comparación
                 const prevMonthStr = getPreviousMonthStr(currentMonthStr);
@@ -10979,7 +11003,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                 prevMySales.forEach(s => { if (s.monto > 0) prevClientsMap[s.idCliente] = true; });
                 const prevActiveClientsCount = Object.keys(prevClientsMap).length;
 
-                return { totalMonto, totalUnidades, totalCajas, totalKilos, totalPedidos, activeClientsCount, prevActiveClientsCount, clientsMap, gruposMap, subgruposMap, listaProductos, productos: productosUnicos.size, precioPromedio, ticketPromedio, nombresClientesActivos };
+                return { totalMonto, totalUnidades, totalCajas, totalKilos, totalPedidos, activeClientsCount, prevActiveClientsCount, clientsMap, gruposMap, subgruposMap, listaProductos, productos: productosUnicos.size, precioPromedio, ticketPromedio, clavesClientesActivos };
             }, [sales, normUserId, userId, searchCliente, searchProducto, searchGrupo, currentMonthStr]);
 
             const carteraConEstado = useMemo(() => {
@@ -10987,7 +11011,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
 
                 let listConEstado = list.map(c => ({
                     ...c,
-                    activo: stats.nombresClientesActivos.has(normalizeName(c.cliente))
+                    activo: clienteCarteraActivo(c, stats.clavesClientesActivos)
                 }));
 
                 const conteos = {
@@ -11001,7 +11025,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                 else if (filtroEstadoCliente === 'inactivos') listConEstado = listConEstado.filter(c => !c.activo);
 
                 return { list: listConEstado, conteos };
-            }, [cartera, normUserId, userId, searchCliente, stats.nombresClientesActivos, filtroEstadoCliente]);
+            }, [cartera, normUserId, userId, searchCliente, stats.clavesClientesActivos, filtroEstadoCliente]);
 
             const myMeta = useMemo(() => {
                 let meta = { monto: 0, unidades: 0, cajas: 0, clientes: 0, grupos: {} };
