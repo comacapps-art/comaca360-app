@@ -533,6 +533,37 @@
             return !!clave && activos.has(clave);
         };
 
+        // Clientes con compra neta del MES ACTUAL de un vendedor, sin ningún filtro de pantalla: lo que se escriba en un buscador
+        // (de Mi Cartera o de Indicadores) no cambia quién cuenta como activo (BIT-016).
+        const clavesActivosDelMes = (sales, normUserId, userId, currentMonthStr) => {
+            const mapa = {};
+            (sales || []).forEach(s => {
+                if (!s) return;
+                const sId = normalizeId(s.idVendedor);
+                const matchName = typeof s.vendedor === 'string' && (s.vendedor.startsWith(userId + " ") || s.vendedor.startsWith(userId + "-") || s.vendedor === userId);
+                if (!((sId === normUserId || matchName) && (s.source === 'currMonth' || (!s.source && s.fecha && String(s.fecha).startsWith(currentMonthStr))))) return;
+                if (!mapa[s.idCliente]) mapa[s.idCliente] = { nombre: s.cliente, monto: 0 };
+                mapa[s.idCliente].monto += Number(s.monto) || 0;
+            });
+            return clavesClientesConCompra(mapa);
+        };
+        // Cartera del vendedor con su estado (Activo / Inactivo), los conteos de TODA su cartera y la lista que se ve tras el
+        // buscador (nombre o código, con o sin ceros) y el filtro de estado. Los conteos nunca dependen del texto buscado.
+        const clasificarCarteraVendedor = (cartera, userId, activos, texto, filtroEstado) => {
+            const todos = filtrarCarteraPorVendedor(cartera, userId).map(c => ({ ...c, activo: clienteCarteraActivo(c, activos) }));
+            const visibles = texto ? todos.filter(c => clienteCoincide(c, texto)) : todos;
+            const conteos = { total: todos.length, activos: todos.filter(c => c.activo).length, inactivos: todos.filter(c => !c.activo).length };
+            let list = visibles;
+            if (filtroEstado === 'activos') list = list.filter(c => c.activo);
+            else if (filtroEstado === 'inactivos') list = list.filter(c => !c.activo);
+            return { list, conteos };
+        };
+        // Código de cliente para mostrar junto al nombre; nada si no tiene o es "S/N".
+        const codigoClienteParaMostrar = (c) => {
+            const cod = String(c && c.idCliente !== undefined && c.idCliente !== null ? c.idCliente : '').trim();
+            return (!cod || normalizeId(cod).toUpperCase() === 'SN') ? '' : cod;
+        };
+
         const crearBuscadorCartera = (cartera) => {
             const lista = Array.isArray(cartera) ? cartera : [];
             const porCodigo = new Map();
@@ -10989,7 +11020,6 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                 const precioPromedio = totalUnidades > 0 ? totalMonto / totalUnidades : 0;
                 const ticketPromedio = totalPedidos > 0 ? totalMonto / totalPedidos : 0;
                 const listaProductos = Object.values(productosMap).map(p => ({ ...p, cantidadClientes: p.clientesUnicos.size })).sort((a, b) => b.monto - a.monto);
-                const clavesClientesActivos = clavesClientesConCompra(clientsMap);
 
                 // Clientes mes anterior para comparación
                 const prevMonthStr = getPreviousMonthStr(currentMonthStr);
@@ -11003,29 +11033,13 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                 prevMySales.forEach(s => { if (s.monto > 0) prevClientsMap[s.idCliente] = true; });
                 const prevActiveClientsCount = Object.keys(prevClientsMap).length;
 
-                return { totalMonto, totalUnidades, totalCajas, totalKilos, totalPedidos, activeClientsCount, prevActiveClientsCount, clientsMap, gruposMap, subgruposMap, listaProductos, productos: productosUnicos.size, precioPromedio, ticketPromedio, clavesClientesActivos };
+                return { totalMonto, totalUnidades, totalCajas, totalKilos, totalPedidos, activeClientsCount, prevActiveClientsCount, clientsMap, gruposMap, subgruposMap, listaProductos, productos: productosUnicos.size, precioPromedio, ticketPromedio };
             }, [sales, normUserId, userId, searchCliente, searchProducto, searchGrupo, currentMonthStr]);
 
-            const carteraConEstado = useMemo(() => {
-                let list = filtrarCarteraPorVendedor(cartera, userId);
-
-                let listConEstado = list.map(c => ({
-                    ...c,
-                    activo: clienteCarteraActivo(c, stats.clavesClientesActivos)
-                }));
-
-                const conteos = {
-                    total: listConEstado.length,
-                    activos: listConEstado.filter(c => c.activo).length,
-                    inactivos: listConEstado.filter(c => !c.activo).length
-                };
-
-                if (searchCliente) listConEstado = listConEstado.filter(c => c.cliente.toLowerCase().includes(searchCliente.toLowerCase()));
-                if (filtroEstadoCliente === 'activos') listConEstado = listConEstado.filter(c => c.activo);
-                else if (filtroEstadoCliente === 'inactivos') listConEstado = listConEstado.filter(c => !c.activo);
-
-                return { list: listConEstado, conteos };
-            }, [cartera, normUserId, userId, searchCliente, stats.clavesClientesActivos, filtroEstadoCliente]);
+            const clavesActivosCartera = useMemo(() => clavesActivosDelMes(sales, normUserId, userId, currentMonthStr), [sales, normUserId, userId, currentMonthStr]);
+            const carteraConEstado = useMemo(
+                () => clasificarCarteraVendedor(cartera, userId, clavesActivosCartera, searchCliente, filtroEstadoCliente),
+                [cartera, userId, clavesActivosCartera, searchCliente, filtroEstadoCliente]);
 
             const myMeta = useMemo(() => {
                 let meta = { monto: 0, unidades: 0, cajas: 0, clientes: 0, grupos: {} };
@@ -11091,7 +11105,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                                     <Search size={18} className="text-blue-600" /> Buscar:
                                 </div>
                                 <div className="flex-1 min-w-[200px]">
-                                    <input type="text" placeholder="Buscar Cliente por nombre..." value={searchCliente} onChange={(e) => setSearchCliente(e.target.value)} className="w-full text-sm border-2 border-slate-200 rounded-xl p-3 outline-none focus:border-blue-500 bg-slate-50 focus:bg-white transition-colors font-medium text-slate-700" />
+                                    <input type="text" placeholder="Buscar cliente por nombre o código..." value={searchCliente} onChange={(e) => setSearchCliente(e.target.value)} className="w-full text-sm border-2 border-slate-200 rounded-xl p-3 outline-none focus:border-blue-500 bg-slate-50 focus:bg-white transition-colors font-medium text-slate-700" />
                                 </div>
                                 {searchCliente && (
                                     <button onClick={() => setSearchCliente('')} className="text-xs font-bold text-red-500 hover:text-red-700 px-4 py-3 border-2 border-red-200 rounded-xl hover:bg-red-50 transition-colors whitespace-nowrap">Limpiar Búsqueda</button>
@@ -11120,7 +11134,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                                                     <Users size={20} />
                                                 </div>
                                                 <div className="flex-1">
-                                                    <p className="font-black text-slate-800 text-sm leading-tight mb-2">{c.cliente}</p>
+                                                    <p className="font-black text-slate-800 text-sm leading-tight mb-2">{codigoClienteParaMostrar(c) && <span className="text-blue-600">[{codigoClienteParaMostrar(c)}] </span>}{c.cliente}</p>
                                                     <div className="flex items-center gap-2 mt-auto">
                                                         <span className={`text-[10px] font-bold px-3 py-1 rounded-full uppercase tracking-wider ${c.activo ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
                                                             {c.activo ? 'Activo este mes' : 'Inactivo'}
