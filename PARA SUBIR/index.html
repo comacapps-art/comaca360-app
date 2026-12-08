@@ -538,6 +538,7 @@ const filtrarCarteraPorEquipo = (cartera, teamIds, teamUsers) => {
     return (teamUsers || []).some(u => (c.vendedorNombre || '').includes(u.id));
   });
 };
+const filtrarCarteraPorTexto = (lista, texto) => texto ? (lista || []).filter(c => clienteCoincide(c, texto)) : lista || [];
 const SIN_VENTAS_DE_EQUIPO = Object.freeze([]);
 const STATS_CARTERA_VACIO = Object.freeze({
   total: 0,
@@ -562,10 +563,7 @@ const calcularCarteraStats = ({
   } else {
     filteredCartera = filtrarCarteraPorEquipo(cartera, myTeamIds, myTeam);
   }
-  if (searchCliente) {
-    const searchLower = searchCliente.toLowerCase();
-    filteredCartera = filteredCartera.filter(c => c.cliente && c.cliente.toLowerCase().includes(searchLower) || c.idCliente && c.idCliente.toLowerCase().includes(searchLower));
-  }
+  filteredCartera = filtrarCarteraPorTexto(filteredCartera, searchCliente);
   const currentSales = sales.filter(s => s.source === 'currMonth' || !s.source && s.fecha && String(s.fecha).startsWith(currentMonthStr));
   const memoId = new Map();
   const idNorm = x => {
@@ -17198,7 +17196,7 @@ const GerenteDashboard = ({
     size: 16
   }), React.createElement("input", {
     type: "text",
-    placeholder: "Buscar cliente o ID...",
+    placeholder: "Buscar cliente por nombre o código...",
     value: searchCliente,
     onChange: e => setSearchCliente(e.target.value),
     className: "w-full sm:w-64 pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"

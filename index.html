@@ -622,6 +622,9 @@
             });
         };
 
+        // Clientes de una lista que coinciden con el texto del buscador (nombre o código, con o sin ceros); sin texto, todos.
+        const filtrarCarteraPorTexto = (lista, texto) => (texto ? (lista || []).filter(c => clienteCoincide(c, texto)) : (lista || []));
+
         // Cruce cartera × ventas del mes del "Resumen de Cartera" (administrador y gerente). Función pura de primer
         // nivel para poder probarla en Node (herramientas/medicion_ventas/prueba_cartera.js).
         // Antes cada cliente recorría TODAS las filas del mes y llamaba a normalizeId (dos expresiones regulares) en
@@ -641,13 +644,7 @@
                 filteredCartera = filtrarCarteraPorEquipo(cartera, myTeamIds, myTeam);
             }
 
-            if (searchCliente) {
-                const searchLower = searchCliente.toLowerCase();
-                filteredCartera = filteredCartera.filter(c =>
-                    (c.cliente && c.cliente.toLowerCase().includes(searchLower)) ||
-                    (c.idCliente && c.idCliente.toLowerCase().includes(searchLower))
-                );
-            }
+            filteredCartera = filtrarCarteraPorTexto(filteredCartera, searchCliente);
 
             const currentSales = sales.filter(s =>
                 (s.source === 'currMonth' || (!s.source && s.fecha && String(s.fecha).startsWith(currentMonthStr)))
@@ -13794,7 +13791,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
                                         <input 
                                             type="text" 
-                                            placeholder="Buscar cliente o ID..." 
+                                            placeholder="Buscar cliente por nombre o código..." 
                                             value={searchCliente}
                                             onChange={(e) => setSearchCliente(e.target.value)}
                                             className="w-full sm:w-64 pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
