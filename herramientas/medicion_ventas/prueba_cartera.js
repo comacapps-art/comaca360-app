@@ -14,7 +14,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const SALIDA = path.join(__dirname, 'cartera_extraido.js');
-execFileSync(process.execPath, [path.join(__dirname, 'extraer.js'), '--extra', 'filtrarCarteraPorVendedor,filtrarCarteraPorEquipo,calcularCarteraStats,STATS_CARTERA_VACIO,SIN_VENTAS_DE_EQUIPO', '--salida', SALIDA], { stdio: 'inherit' });
+execFileSync(process.execPath, [path.join(__dirname, 'extraer.js'), '--extra', 'filtrarCarteraPorVendedor,filtrarCarteraPorEquipo,filtrarCarteraPorTexto,clienteCoincide,calcularCarteraStats,STATS_CARTERA_VACIO,SIN_VENTAS_DE_EQUIPO', '--salida', SALIDA], { stdio: 'inherit' });
 const actual = require(SALIDA);
 const { normalizeId, filtrarCarteraPorVendedor, filtrarCarteraPorEquipo } = actual;
 const nueva = actual.calcularCarteraStats;
@@ -99,7 +99,7 @@ const mutantes = [
   ['las ventas con código también cruzan por nombre', "                if (!cod) agregar(sinCodigoPorNombre, s.cliente, i);", "                agregar(sinCodigoPorNombre, s.cliente, i);"],
   ['las compras de código y de nombre se juntan sin ordenar', "posiciones = !porNom ? (porCod || []) : (!porCod ? porNom : mezclar(porCod, porNom));", "posiciones = !porNom ? (porCod || []) : (!porCod ? porNom : porCod.concat(porNom));"],
   ['un cliente sin código solo cruza con las ventas sin código', "posiciones = todasPorNombre.get(c.cliente) || [];", "posiciones = sinCodigoPorNombre.get(c.cliente) || [];"],
-  ['se olvida el filtro de búsqueda', "if (searchCliente) {", "if (false) {"],
+  ['se olvida el filtro de búsqueda', "filteredCartera = filtrarCarteraPorTexto(filteredCartera, searchCliente);", "filteredCartera = filteredCartera;"],
   ['no se normaliza el código de la cartera', "const codC = idNorm(c.idCliente);", "const codC = c.idCliente;"],
   ['se cuentan ventas que no son del mes en curso', "const currentSales = sales.filter(s =>", "const currentSales = sales.filter(s => true ||"],
 ];

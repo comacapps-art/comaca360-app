@@ -12,7 +12,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const SALIDA = path.join(__dirname, 'activos_cartera_extraido.js');
-execFileSync(process.execPath, [path.join(__dirname, 'extraer.js'), '--extra', 'normalizeName,claveActivacionCliente,clavesClientesConCompra,clienteCarteraActivo,clienteCoincide,filtrarCarteraPorVendedor,clavesActivosDelMes,clasificarCarteraVendedor,codigoClienteParaMostrar', '--salida', SALIDA], { stdio: 'inherit' });
+execFileSync(process.execPath, [path.join(__dirname, 'extraer.js'), '--extra', 'normalizeName,claveActivacionCliente,clavesClientesConCompra,clienteCarteraActivo,clienteCoincide,filtrarCarteraPorVendedor,clavesActivosDelMes,clasificarCarteraVendedor,codigoClienteParaMostrar,filtrarCarteraPorTexto', '--salida', SALIDA], { stdio: 'inherit' });
 const TEXTO = fs.readFileSync(SALIDA, 'utf8');
 let contador = 0;
 const cargar = (codigo) => {
@@ -128,6 +128,22 @@ const bateria = (codigo) => {
     assert.strictEqual(M.clavesActivosDelMes(undefined, '60', '60', '2026-12').size, 0);
   });
 
+
+  prueba('cartera de administración y gerencia: el buscador acepta nombre o código con y sin ceros, y sin texto muestra todo', () => {
+    const lista = [{ idCliente: '000501', cliente: 'FARMACIA CENTRO' }, { idCliente: '777', cliente: 'BODEGA' }, { idCliente: 'S/N', cliente: 'SIN CODIGO' }, { cliente: 'SIN CAMPO' }];
+    const f = (texto) => M.filtrarCarteraPorTexto(lista, texto).map(c => c.cliente);
+    assert.deepStrictEqual(f('501'), ['FARMACIA CENTRO']);
+    assert.deepStrictEqual(f('000501'), ['FARMACIA CENTRO']);
+    assert.deepStrictEqual(f('0501'), ['FARMACIA CENTRO']);
+    assert.deepStrictEqual(f('000777'), ['BODEGA'], 'código guardado sin ceros, buscado con ceros');
+    assert.deepStrictEqual(f('777'), ['BODEGA']);
+    assert.deepStrictEqual(f('bodega'), ['BODEGA']);
+    assert.deepStrictEqual(f('nadie'), []);
+    assert.strictEqual(f('').length, 4);
+    assert.strictEqual(f(undefined).length, 4);
+    assert.deepStrictEqual(M.filtrarCarteraPorTexto(undefined, 'x'), []);
+  });
+
   prueba('el código se muestra junto al nombre; nada si no hay o es S/N', () => {
     assert.strictEqual(M.codigoClienteParaMostrar({ idCliente: '000501' }), '000501');
     assert.strictEqual(M.codigoClienteParaMostrar({ idCliente: ' 777 ' }), '777');
@@ -142,7 +158,7 @@ const bateria = (codigo) => {
 };
 
 const fallas = bateria(TEXTO);
-console.log(fallas.length === 0 ? '  ok    10 pruebas de la cartera activa' : fallas.map(f => '  FALLA ' + f).join('\n'));
+console.log(fallas.length === 0 ? '  ok    11 pruebas de la cartera activa' : fallas.map(f => '  FALLA ' + f).join('\n'));
 
 const estatico = () => {
   const html = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
@@ -153,6 +169,9 @@ const estatico = () => {
   chequear('Mi Cartera: la lista sale de clasificarCarteraVendedor y los activos de clavesActivosDelMes (sin filtros de pantalla)',
     html.includes('const clavesActivosCartera = useMemo(() => clavesActivosDelMes(sales, normUserId, userId, currentMonthStr), [sales, normUserId, userId, currentMonthStr]);') &&
     html.includes('() => clasificarCarteraVendedor(cartera, userId, clavesActivosCartera, searchCliente, filtroEstadoCliente)') && !html.includes('clavesClientesActivos'));
+  chequear('cartera de administración: el buscador usa filtrarCarteraPorTexto (nombre o código) y su placeholder lo dice',
+    html.includes('filteredCartera = filtrarCarteraPorTexto(filteredCartera, searchCliente);') && html.includes('placeholder="Buscar cliente por nombre o código..."') &&
+    !html.includes('c.idCliente.toLowerCase().includes(searchLower)'));
   return f;
 };
 const fallasEst = estatico();
@@ -173,6 +192,8 @@ const mutantes = [
   ['los activos del mes incluyen otros meses', cambiar("(s.source === 'currMonth' || (!s.source && s.fecha && String(s.fecha).startsWith(currentMonthStr)))", 'true')],
   ['se muestra S/N como código', cambiar("(!cod || normalizeId(cod).toUpperCase() === 'SN') ? '' : cod", "(!cod) ? '' : cod")],
   ['el código mostrado se normaliza (pierde los ceros)', cambiar("normalizeId(cod).toUpperCase() === 'SN') ? '' : cod;", "normalizeId(cod).toUpperCase() === 'SN') ? '' : normalizeId(cod);")],
+  ['el buscador de administración solo mira el nombre', cambiar('(lista || []).filter(c => clienteCoincide(c, texto))', "(lista || []).filter(c => String(c.cliente || '').toLowerCase().includes(String(texto).toLowerCase()))")],
+  ['el buscador de administración ignora el texto', cambiar('(texto ? (lista || []).filter', '(false ? (lista || []).filter')],
   ['el cliente sin clave cuenta como activo', cambiar('return !!clave && activos.has(clave);', 'return !clave || activos.has(clave);')]
 ];
 let detectados = 0, noAplicables = 0;
