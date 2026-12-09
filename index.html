@@ -11566,7 +11566,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                         githubSalesUrlPrevYear: urlPrevYear.trim(),
                         githubSalesUrlCurrYear: urlCurrYear.trim(),
                         githubSalesUrlCurrMonth: urlCurrMonth.trim(),
-                        ...(cambioEnlaces ? { ventasVersion: Date.now() } : {})
+                        ...(cambioEnlaces ? { ventasVersion: Date.now(), ventasRefs: deleteField() } : {})
                     }, { merge: true });
                     openModal('alert', null, 'Éxito', cambioEnlaces
                         ? 'Enlaces guardados. Todos los equipos descargarán las ventas desde los enlaces nuevos: los que tengan la app abierta, en unos instantes; los demás, al abrirla.'
@@ -14319,6 +14319,103 @@ ${JSON.stringify(dataPayload, null, 2)}`;
             }
             return rawUrl;
         }
+        // --- Enlace fijo por versión (BIT-017) ---
+        // ¿Es un sha completo de git (40 caracteres hexadecimales)?
+        const esShaGit = (s) => typeof s === 'string' && /^[0-9a-f]{40}$/i.test(s);
+        // Partes de un enlace de GitHub con la forma esperada: raw.githubusercontent.com/<dueño>/<repo>/<rama>/<ruta> o
+        // media.githubusercontent.com/media/<dueño>/<repo>/<rama>/<ruta> (los de github.com/blob se normalizan primero). null si no
+        // tiene esa forma (sin rama, "refs/heads/...", otro sitio, enlace privado con ?token=...).
+        function partesEnlaceGithub(url) {
+            if (typeof url !== 'string' || !url.trim()) return null;
+            const u = _normalizarUrlVentas(url);
+            let m = /^https:\/\/raw\.githubusercontent\.com\/([^\/?#]+)\/([^\/?#]+)\/([^\/?#]+)\/([^?#]+)(\?[^#]*)?$/.exec(u);
+            let host = 'raw';
+            if (!m) { m = /^https:\/\/media\.githubusercontent\.com\/media\/([^\/?#]+)\/([^\/?#]+)\/([^\/?#]+)\/([^?#]+)(\?[^#]*)?$/.exec(u); host = 'media'; }
+            if (!m) return null;
+            if (m[3] === 'refs' || /token=/i.test(m[5] || '')) return null;
+            return { host, owner: m[1], repo: m[2], ref: m[3], ruta: m[4], consulta: m[5] || '' };
+        }
+        // El mismo enlace con la rama sustituida por el sha. Si el enlace no tiene la forma esperada o el sha no es válido, se devuelve igual.
+        function reescribirEnlaceConSha(url, sha) {
+            const p = partesEnlaceGithub(url);
+            if (!p || !esShaGit(sha)) return url;
+            const base = p.host === 'raw' ? 'https://raw.githubusercontent.com' : 'https://media.githubusercontent.com/media';
+            return base + '/' + p.owner + '/' + p.repo + '/' + sha + '/' + p.ruta + p.consulta;
+        }
+        // Enlace para bajar un tipo de archivo en una versión publicada: con el sha guardado en ventasRefs si corresponde a la misma
+        // rama que el enlace configurado; si no hay refs o algo no cuadra, el enlace de siempre.
+        function enlaceDeVersion(url, refs, tipo) {
+            const r = refs && typeof refs === 'object' ? refs[tipo] : null;
+            const p = partesEnlaceGithub(url);
+            if (!r || !p || p.ref !== r.ref || !esShaGit(r.sha) || esShaGit(p.ref)) return url;
+            return reescribirEnlaceConSha(url, r.sha);
+        }
+        // El convertidor deja en datos-csv commits "CSV generado desde <sha corto de main>": ese sha corto, o '' si no es de ese tipo.
+        const shaCortoDeMensajeCSV = (mensaje) => { const m = /CSV generado desde ([0-9a-f]{7,40})/i.exec(String(mensaje || '')); return m ? m[1] : ''; };
+        // Rutas probables del Excel de origen de un CSV convertido (sin codificar para la API).
+        function rutasXlsDeCsv(ruta) {
+            try {
+                const base = decodeURIComponent(String(ruta || ''));
+                if (!/\.csv$/i.test(base)) return [];
+                const sin = base.replace(/\.csv$/i, '');
+                return [sin + '.XLS', sin + '.xls', sin + '.xlsx'];
+            } catch (e) { return []; }
+        }
+        // Resuelve, con la API de GitHub (solo en el equipo del administrador al publicar), el sha actual de cada rama de los enlaces
+        // configurados y comprueba que la conversión del mes terminó. buscarJson(url) devuelve el JSON o lanza un error.
+        //   { estado: 'ok', refs }    -> publicar con estos sha
+        //   { estado: 'esperar' }     -> GitHub todavía convierte el Excel: no publicar aún
+        //   { estado: 'sinApi' }      -> la API falló (límite, sin conexión): publicar como siempre, sin sha
+        //   { estado: 'sinRefs' }     -> ningún enlace tiene la forma esperada (o ya traen sha): publicar como siempre
+        async function resolverVersionVentas(enlaces, buscarJson) {
+            const api = 'https://api.github.com/repos/';
+            const refs = {};
+            try {
+                for (const tipo of ['prevYear', 'currYear', 'currMonth']) {
+                    const p = enlaces && enlaces[tipo] ? partesEnlaceGithub(enlaces[tipo]) : null;
+                    if (!p || esShaGit(p.ref)) continue;
+                    const c = await buscarJson(api + p.owner + '/' + p.repo + '/commits/' + encodeURIComponent(p.ref));
+                    if (!c || !esShaGit(c.sha)) throw new Error('respuesta inesperada de GitHub');
+                    refs[tipo] = { ref: p.ref, sha: c.sha };
+                    if (tipo !== 'currMonth') continue;
+                    // El CSV del mes sale de convertir el Excel: el commit de conversión debe ser de ese Excel o de uno posterior.
+                    const corto = shaCortoDeMensajeCSV(c.commit && c.commit.message);
+                    if (!corto) continue;
+                    let shaXls = '';
+                    for (const ruta of rutasXlsDeCsv(p.ruta)) {
+                        const l = await buscarJson(api + p.owner + '/' + p.repo + '/commits?path=' + encodeURIComponent(ruta) + '&per_page=1');
+                        if (Array.isArray(l) && l.length > 0 && esShaGit(l[0].sha)) { shaXls = l[0].sha; break; }
+                    }
+                    if (!shaXls) continue;
+                    const cmp = await buscarJson(api + p.owner + '/' + p.repo + '/compare/' + shaXls + '...' + corto);
+                    const estado = cmp && cmp.status;
+                    if (estado !== 'identical' && estado !== 'ahead') return { estado: 'esperar', refs: null };
+                }
+            } catch (e) { return { estado: 'sinApi', refs: null }; }
+            return Object.keys(refs).length > 0 ? { estado: 'ok', refs } : { estado: 'sinRefs', refs: null };
+        }
+        // Si la conversión del mes nunca termina (la Action de GitHub falló), el administrador no debe quedar bloqueado: tras avisarle
+        // "espere" por primera vez, si vuelve a pulsar Publicar pasados ESPERA_MAX_CONVERSION_MS y la conversión sigue sin estar al día,
+        // se publica de todos modos (sin sha, como si la API no respondiera) y se le avisa. 'desde' es cuándo se le avisó la primera vez
+        // (0 si nunca); un aviso de hace más de 30 minutos ya no cuenta.
+        const ESPERA_MAX_CONVERSION_MS = 5 * 60000;
+        const decidirTrasEsperar = (desde, ahora) => {
+            if (!desde || ahora < desde || ahora - desde > 30 * 60000) return { accion: 'esperar', desde: ahora };
+            if (ahora - desde >= ESPERA_MAX_CONVERSION_MS) return { accion: 'publicarSinSha', desde };
+            return { accion: 'esperar', desde };
+        };
+        // JSON de la API de GitHub (sin clave: 60 consultas por hora por IP; por eso solo la usa el administrador al publicar).
+        async function leerJsonGithub(url, esperaMs) {
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const reloj = ctrl ? setTimeout(() => ctrl.abort(), esperaMs || 8000) : null;
+            try {
+                // cache: 'no-store': api.github.com responde con Cache-Control max-age=60 y el navegador del administrador podría reutilizar
+                // la respuesta anterior si publica dos veces seguidas (publicaría el sha viejo).
+                const res = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' }, signal: ctrl ? ctrl.signal : undefined });
+                if (!res.ok) throw new Error('GitHub respondió ' + res.status);
+                return await res.json();
+            } finally { if (reloj) clearTimeout(reloj); }
+        }
         // Tamaño del archivo en bytes según el servidor (cabecera Content-Length de una petición HEAD), o null si no se pudo
         // saber: sin respuesta, error, sin cabecera o demasiado lento.
         async function _longitudRemota(url, esperaMs) {
@@ -14504,7 +14601,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
         }
 
         async function fetchGithubSalesFile(fileObj, isStale, rowFilter) {
-            let rawUrl = _normalizarUrlVentas(fileObj.url);
+            let rawUrl = _normalizarUrlVentas(fileObj.urlDescarga || fileObj.url);
             const url = rawUrl + (rawUrl.includes('?') ? '&' : '?') + 't=' + new Date().getTime();
             const urlLower = url.toLowerCase();
 
@@ -14696,16 +14793,36 @@ ${JSON.stringify(dataPayload, null, 2)}`;
             // un número nuevo ("ventasVersion") y cada equipo lo compara con el que ya bajó (ver
             // fetchGitHubData). Los equipos con la app abierta lo reciben en vivo.
             const [publicandoVentas, setPublicandoVentas] = useState(false);
+            // Cuándo se le avisó al administrador por primera vez que la conversión del mes no terminaba (ver decidirTrasEsperar).
+            const esperaConversionRef = React.useRef(0);
             const publicarVentas = async () => {
                 setPublicandoVentas(true);
                 let resultado;
                 try {
+                    // Se resuelve con la API de GitHub qué versión hay de cada archivo y se comprueba que la conversión del mes terminó
+                    // (solo aquí, en el equipo del administrador: la API sin clave permite 60 consultas por hora por IP).
+                    let version = await resolverVersionVentas({
+                        prevYear: appConfig?.githubSalesUrlPrevYear, currYear: appConfig?.githubSalesUrlCurrYear, currMonth: appConfig?.githubSalesUrlCurrMonth
+                    }, leerJsonGithub);
+                    if (version.estado === 'esperar') {
+                        const decision = decidirTrasEsperar(esperaConversionRef.current, Date.now());
+                        esperaConversionRef.current = decision.desde;
+                        if (decision.accion === 'esperar') {
+                            setPublicandoVentas(false);
+                            setTimeout(() => openModal('alert', null, 'Espere un momento', 'GitHub todavía está preparando el archivo del mes (la conversión tarda de 20 a 40 segundos). Espere un minuto y vuelva a pulsar "Publicar ventas".\n\nSi pasados 5 minutos sigue saliendo este aviso, pulse "Publicar ventas" una vez más y se publicará de todos modos (en ese caso avise a Carlos: puede que la conversión haya fallado).', true), 60);
+                            return;
+                        }
+                        version = { estado: 'sinConversion', refs: null };
+                    }
                     // Sin conexión setDoc no responde nunca: se espera como máximo 15 segundos.
                     await Promise.race([
-                        setDoc(doc(db, getCollectionPath('config'), 'settings'), { ventasVersion: Date.now() }, { merge: true }),
+                        setDoc(doc(db, getCollectionPath('config'), 'settings'), { ventasVersion: Date.now(), ventasRefs: version.refs ? version.refs : deleteField() }, { merge: true }),
                         new Promise((_, rechazar) => setTimeout(() => rechazar(new Error('sin respuesta')), 15000))
                     ]);
                     resultado = ['Éxito', 'Listo. Los equipos que tengan la app abierta descargarán las ventas nuevas en unos instantes, y los demás al abrirla.\n\nEn el encabezado, "Ventas hasta" debe mostrar la fecha más reciente de las ventas.'];
+                    if (version.estado === 'sinApi') resultado[1] += '\n\nAviso: no se pudo comprobar GitHub (sin conexión o demasiadas consultas), así que se publicó como siempre. Si los datos tardan en cambiar, espere unos minutos y vuelva a pulsar "Publicar ventas".';
+                    if (version.estado === 'sinConversion') resultado[1] += '\n\nAviso: GitHub no terminó de preparar el archivo del mes, así que se publicó sin esa comprobación. Si los datos no cambian, avise a Carlos: puede que la conversión haya fallado.';
+                    esperaConversionRef.current = 0;
                 } catch (err) {
                     console.error(err);
                     resultado = ['Error', 'No se pudo confirmar la publicación (¿sin conexión?). Si la conexión regresa mientras esta página sigue abierta, se enviará sola. Más tarde revisa que "Ventas hasta" se haya actualizado.'];
@@ -15063,6 +15180,14 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                     { url: appConfig?.githubSalesUrlCurrMonth, type: 'currMonth' }
                 ].filter(item => item.url && item.url.trim() !== "");
 
+                // Versión recién publicada que este equipo todavía no bajó: los enlaces llevan el sha de esa versión (urlDescarga) para no
+                // recibir la copia vieja del CDN de GitHub. La renovación de las 5 p. m. y "Sincronizar ahora" sin publicación nueva
+                // usan el enlace de siempre (recogen también lo subido sin publicar). La firma del archivo sigue usando el enlace configurado.
+                const usarRefsPublicados = !!appConfig.ventasRefs && (Number(meta && meta.version) || 0) !== versionPublicada;
+                if (usarRefsPublicados) {
+                    urls.forEach(f => { const d = enlaceDeVersion(f.url.trim(), appConfig.ventasRefs, f.type); if (d !== f.url.trim()) f.urlDescarga = d; });
+                }
+
                 if (urls.length === 0) {
                     if (!cachedSales) startSalesTransition(() => { if (!isStale()) setSalesData([]); });
                     return;
@@ -15086,7 +15211,7 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                         const pesado = fileObj.type === 'currYear' || fileObj.type === 'prevYear';
                         let longitud = null;
                         if (pesado && navigator.onLine !== false) {
-                            longitud = await _longitudRemota(fileObj.url);
+                            longitud = await _longitudRemota(fileObj.urlDescarga || fileObj.url);
                             if (isStale()) return;
                             if ((!force || reutilizarPesados) && cachedSales && cachedSales.length) {
                                 const guardadas = cachedSales.filter(s => s.source === fileObj.type);
