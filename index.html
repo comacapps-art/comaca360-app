@@ -14394,12 +14394,24 @@ ${JSON.stringify(dataPayload, null, 2)}`;
             } catch (e) { return { estado: 'sinApi', refs: null }; }
             return Object.keys(refs).length > 0 ? { estado: 'ok', refs } : { estado: 'sinRefs', refs: null };
         }
+        // Si la conversión del mes nunca termina (la Action de GitHub falló), el administrador no debe quedar bloqueado: tras avisarle
+        // "espere" por primera vez, si vuelve a pulsar Publicar pasados ESPERA_MAX_CONVERSION_MS y la conversión sigue sin estar al día,
+        // se publica de todos modos (sin sha, como si la API no respondiera) y se le avisa. 'desde' es cuándo se le avisó la primera vez
+        // (0 si nunca); un aviso de hace más de 30 minutos ya no cuenta.
+        const ESPERA_MAX_CONVERSION_MS = 5 * 60000;
+        const decidirTrasEsperar = (desde, ahora) => {
+            if (!desde || ahora < desde || ahora - desde > 30 * 60000) return { accion: 'esperar', desde: ahora };
+            if (ahora - desde >= ESPERA_MAX_CONVERSION_MS) return { accion: 'publicarSinSha', desde };
+            return { accion: 'esperar', desde };
+        };
         // JSON de la API de GitHub (sin clave: 60 consultas por hora por IP; por eso solo la usa el administrador al publicar).
         async function leerJsonGithub(url, esperaMs) {
             const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
             const reloj = ctrl ? setTimeout(() => ctrl.abort(), esperaMs || 8000) : null;
             try {
-                const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' }, signal: ctrl ? ctrl.signal : undefined });
+                // cache: 'no-store': api.github.com responde con Cache-Control max-age=60 y el navegador del administrador podría reutilizar
+                // la respuesta anterior si publica dos veces seguidas (publicaría el sha viejo).
+                const res = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' }, signal: ctrl ? ctrl.signal : undefined });
                 if (!res.ok) throw new Error('GitHub respondió ' + res.status);
                 return await res.json();
             } finally { if (reloj) clearTimeout(reloj); }
@@ -14781,19 +14793,26 @@ ${JSON.stringify(dataPayload, null, 2)}`;
             // un número nuevo ("ventasVersion") y cada equipo lo compara con el que ya bajó (ver
             // fetchGitHubData). Los equipos con la app abierta lo reciben en vivo.
             const [publicandoVentas, setPublicandoVentas] = useState(false);
+            // Cuándo se le avisó al administrador por primera vez que la conversión del mes no terminaba (ver decidirTrasEsperar).
+            const esperaConversionRef = React.useRef(0);
             const publicarVentas = async () => {
                 setPublicandoVentas(true);
                 let resultado;
                 try {
                     // Se resuelve con la API de GitHub qué versión hay de cada archivo y se comprueba que la conversión del mes terminó
                     // (solo aquí, en el equipo del administrador: la API sin clave permite 60 consultas por hora por IP).
-                    const version = await resolverVersionVentas({
+                    let version = await resolverVersionVentas({
                         prevYear: appConfig?.githubSalesUrlPrevYear, currYear: appConfig?.githubSalesUrlCurrYear, currMonth: appConfig?.githubSalesUrlCurrMonth
                     }, leerJsonGithub);
                     if (version.estado === 'esperar') {
-                        setPublicandoVentas(false);
-                        setTimeout(() => openModal('alert', null, 'Espere un momento', 'GitHub todavía está preparando el archivo del mes (la conversión tarda de 20 a 40 segundos). Espere un minuto y vuelva a pulsar "Publicar ventas".', true), 60);
-                        return;
+                        const decision = decidirTrasEsperar(esperaConversionRef.current, Date.now());
+                        esperaConversionRef.current = decision.desde;
+                        if (decision.accion === 'esperar') {
+                            setPublicandoVentas(false);
+                            setTimeout(() => openModal('alert', null, 'Espere un momento', 'GitHub todavía está preparando el archivo del mes (la conversión tarda de 20 a 40 segundos). Espere un minuto y vuelva a pulsar "Publicar ventas".\n\nSi pasados 5 minutos sigue saliendo este aviso, pulse "Publicar ventas" una vez más y se publicará de todos modos (en ese caso avise a Carlos: puede que la conversión haya fallado).', true), 60);
+                            return;
+                        }
+                        version = { estado: 'sinConversion', refs: null };
                     }
                     // Sin conexión setDoc no responde nunca: se espera como máximo 15 segundos.
                     await Promise.race([
@@ -14802,6 +14821,8 @@ ${JSON.stringify(dataPayload, null, 2)}`;
                     ]);
                     resultado = ['Éxito', 'Listo. Los equipos que tengan la app abierta descargarán las ventas nuevas en unos instantes, y los demás al abrirla.\n\nEn el encabezado, "Ventas hasta" debe mostrar la fecha más reciente de las ventas.'];
                     if (version.estado === 'sinApi') resultado[1] += '\n\nAviso: no se pudo comprobar GitHub (sin conexión o demasiadas consultas), así que se publicó como siempre. Si los datos tardan en cambiar, espere unos minutos y vuelva a pulsar "Publicar ventas".';
+                    if (version.estado === 'sinConversion') resultado[1] += '\n\nAviso: GitHub no terminó de preparar el archivo del mes, así que se publicó sin esa comprobación. Si los datos no cambian, avise a Carlos: puede que la conversión haya fallado.';
+                    esperaConversionRef.current = 0;
                 } catch (err) {
                     console.error(err);
                     resultado = ['Error', 'No se pudo confirmar la publicación (¿sin conexión?). Si la conexión regresa mientras esta página sigue abierta, se enviará sola. Más tarde revisa que "Ventas hasta" se haya actualizado.'];

@@ -14,7 +14,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const SALIDA = path.join(__dirname, 'enlace_fijo_extraido.js');
-execFileSync(process.execPath, [path.join(__dirname, 'extraer.js'), '--extra', '_normalizarUrlVentas,esShaGit,partesEnlaceGithub,reescribirEnlaceConSha,enlaceDeVersion,shaCortoDeMensajeCSV,rutasXlsDeCsv,resolverVersionVentas', '--salida', SALIDA], { stdio: 'inherit' });
+execFileSync(process.execPath, [path.join(__dirname, 'extraer.js'), '--extra', '_normalizarUrlVentas,esShaGit,partesEnlaceGithub,reescribirEnlaceConSha,enlaceDeVersion,shaCortoDeMensajeCSV,rutasXlsDeCsv,resolverVersionVentas,leerJsonGithub,ESPERA_MAX_CONVERSION_MS,decidirTrasEsperar', '--salida', SALIDA], { stdio: 'inherit' });
 const TEXTO = fs.readFileSync(SALIDA, 'utf8');
 let contador = 0;
 const cargar = (codigo) => {
@@ -133,6 +133,36 @@ const bateria = async (codigo) => {
     assert.ok(api.llamadas.some(u => u.includes('CURSO.xlsx')));
   });
 
+  await prueba('consulta a la API de GitHub: sin caché del navegador (la API responde max-age=60), con Accept y errores claros', async () => {
+    const original = globalThis.fetch;
+    try {
+      let init = null;
+      globalThis.fetch = async (url, opciones) => { init = opciones; return { ok: true, status: 200, json: async () => ({ sha: SHA_MAIN }) }; };
+      assert.deepStrictEqual(await M.leerJsonGithub('https://api.github.com/repos/o/r/commits/main'), { sha: SHA_MAIN });
+      assert.strictEqual(init.cache, 'no-store', 'la respuesta guardada por el navegador publicaría un sha viejo');
+      assert.strictEqual(init.headers.Accept, 'application/vnd.github+json');
+      globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({}) });
+      await assert.rejects(M.leerJsonGithub('https://api.github.com/x'), /403/);
+      globalThis.fetch = async () => { throw new Error('sin red'); };
+      await assert.rejects(M.leerJsonGithub('https://api.github.com/x'), /sin red/);
+    } finally { globalThis.fetch = original; }
+  });
+
+  await prueba('conversión que nunca termina: el primer aviso espera, a los 5 minutos se publica de todos modos, y un aviso viejo no cuenta', () => {
+    const D = M.decidirTrasEsperar;
+    const T = 1700000000000, MIN = 60000;
+    assert.strictEqual(M.ESPERA_MAX_CONVERSION_MS, 5 * MIN);
+    assert.deepStrictEqual(D(0, T), { accion: 'esperar', desde: T }, 'primera vez: avisa y empieza a contar');
+    assert.deepStrictEqual(D(undefined, T), { accion: 'esperar', desde: T });
+    assert.deepStrictEqual(D(T, T + 1 * MIN), { accion: 'esperar', desde: T }, 'al minuto sigue esperando y conserva el inicio');
+    assert.deepStrictEqual(D(T, T + 4 * MIN + 59000), { accion: 'esperar', desde: T });
+    assert.deepStrictEqual(D(T, T + 5 * MIN), { accion: 'publicarSinSha', desde: T }, 'a los 5 minutos exactos publica');
+    assert.deepStrictEqual(D(T, T + 20 * MIN), { accion: 'publicarSinSha', desde: T });
+    assert.deepStrictEqual(D(T, T + 30 * MIN), { accion: 'publicarSinSha', desde: T }, 'justo en el límite de 30 minutos');
+    assert.deepStrictEqual(D(T, T + 31 * MIN), { accion: 'esperar', desde: T + 31 * MIN }, 'un aviso de hace más de 30 minutos ya no cuenta: vuelve a empezar');
+    assert.deepStrictEqual(D(T, T - 1000), { accion: 'esperar', desde: T - 1000 }, 'reloj que retrocede: vuelve a empezar');
+  });
+
   await prueba('publicar: si main avanzó pero no tocó el Excel (conversión "ahead") se publica sin esperar', async () => {
     const api = hacerApi(respuestasNormales([['/compare/', { status: 'ahead' }]]));
     const r = await M.resolverVersionVentas({ currYear: ANIO, currMonth: MES }, api.buscarJson);
@@ -209,14 +239,18 @@ const estatico = () => {
   chequear('Publicar ventas resuelve los sha, espera si la conversión no terminó, y sin sha limpia ventasRefs',
     html.includes('await resolverVersionVentas({') && html.includes("if (version.estado === 'esperar') {") && html.includes('Espere un minuto y vuelva a pulsar') &&
     html.includes('ventasRefs: version.refs ? version.refs : deleteField()') && html.includes("if (version.estado === 'sinApi') resultado[1] +="));
+  chequear('la consulta a la API no usa la caché del navegador (cache: no-store)', html.includes("await fetch(url, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' }"));
+  chequear('si la conversión no termina, tras 5 minutos publicar sin sha (sinConversion) y se reinicia la cuenta al publicar',
+    html.includes('const decision = decidirTrasEsperar(esperaConversionRef.current, Date.now());') && html.includes("version = { estado: 'sinConversion', refs: null };") &&
+    html.includes("if (version.estado === 'sinConversion') resultado[1] +=") && html.includes('esperaConversionRef.current = 0;') && html.includes('pulse "Publicar ventas" una vez más'));
   chequear('al cambiar los enlaces se borran los sha anteriores', html.includes('{ ventasVersion: Date.now(), ventasRefs: deleteField() }'));
-  chequear('la API de GitHub solo se llama desde Publicar ventas', (html.match(/api.github.com/g) || []).length === 1 && html.includes('}, leerJsonGithub);'));
+  chequear('la API de GitHub solo se llama desde Publicar ventas', html.split('https://api.github.com').length === 2 && html.includes('}, leerJsonGithub);'));
   return f;
 };
 
 (async () => {
   const fallas = await bateria(TEXTO);
-  console.log(fallas.length === 0 ? '  ok    12 pruebas del enlace fijo' : fallas.map(x => '  FALLA ' + x).join('\n'));
+  console.log(fallas.length === 0 ? '  ok    14 pruebas del enlace fijo' : fallas.map(x => '  FALLA ' + x).join('\n'));
   const fallasEst = estatico();
 
   const cambiar = (de, a) => () => { if (!TEXTO.includes(de)) throw new Error('no encontré: ' + de.slice(0, 70)); return TEXTO.replace(de, a); };
@@ -232,6 +266,11 @@ const estatico = () => {
     ['la conversión pendiente (behind) se da por buena', cambiar("estado !== 'identical' && estado !== 'ahead'", "estado !== 'identical' && estado !== 'ahead' && estado !== 'behind'")],
     ['la conversión divergente se da por buena', cambiar("estado !== 'identical' && estado !== 'ahead'", "estado !== 'identical' && estado !== 'ahead' && estado !== 'diverged'")],
     ['"ahead" (main avanzó sin tocar el Excel) bloquea la publicación', cambiar("estado !== 'identical' && estado !== 'ahead'", "estado !== 'identical'")],
+    ['la consulta a la API usa la caché del navegador', cambiar("fetch(url, { cache: 'no-store', headers", "fetch(url, { headers")],
+    ['el primer aviso ya publica de todos modos', cambiar("if (!desde || ahora < desde || ahora - desde > 30 * 60000) return { accion: 'esperar', desde: ahora };", "if (!desde || ahora < desde || ahora - desde > 30 * 60000) return { accion: 'publicarSinSha', desde: ahora };")],
+    ['nunca se publica de todos modos', cambiar('const ESPERA_MAX_CONVERSION_MS = 5 * 60000;', 'const ESPERA_MAX_CONVERSION_MS = 5 * 60000000;')],
+    ['se publica de todos modos sin esperar los 5 minutos', cambiar('const ESPERA_MAX_CONVERSION_MS = 5 * 60000;', 'const ESPERA_MAX_CONVERSION_MS = 1000;')],
+    ['un aviso de hace horas cuenta', cambiar(' || ahora - desde > 30 * 60000) return', ') return')],
     ['nunca se comprueba la conversión', cambiar("if (estado !== 'identical' && estado !== 'ahead') return { estado: 'esperar', refs: null };", "")],
     ['si la API falla se bloquea con "esperar"', cambiar("} catch (e) { return { estado: 'sinApi', refs: null }; }", "} catch (e) { return { estado: 'esperar', refs: null }; }")],
     ['si la API falla se publica un sha a medias', cambiar("} catch (e) { return { estado: 'sinApi', refs: null }; }", "} catch (e) { return { estado: 'ok', refs }; }")],

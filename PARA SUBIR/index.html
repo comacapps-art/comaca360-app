@@ -17848,11 +17848,27 @@ async function resolverVersionVentas(enlaces, buscarJson) {
     refs: null
   };
 }
+const ESPERA_MAX_CONVERSION_MS = 5 * 60000;
+const decidirTrasEsperar = (desde, ahora) => {
+  if (!desde || ahora < desde || ahora - desde > 30 * 60000) return {
+    accion: 'esperar',
+    desde: ahora
+  };
+  if (ahora - desde >= ESPERA_MAX_CONVERSION_MS) return {
+    accion: 'publicarSinSha',
+    desde
+  };
+  return {
+    accion: 'esperar',
+    desde
+  };
+};
 async function leerJsonGithub(url, esperaMs) {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const reloj = ctrl ? setTimeout(() => ctrl.abort(), esperaMs || 8000) : null;
   try {
     const res = await fetch(url, {
+      cache: 'no-store',
       headers: {
         Accept: 'application/vnd.github+json'
       },
@@ -18321,19 +18337,28 @@ function App() {
     });
   };
   const [publicandoVentas, setPublicandoVentas] = useState(false);
+  const esperaConversionRef = React.useRef(0);
   const publicarVentas = async () => {
     setPublicandoVentas(true);
     let resultado;
     try {
-      const version = await resolverVersionVentas({
+      let version = await resolverVersionVentas({
         prevYear: appConfig?.githubSalesUrlPrevYear,
         currYear: appConfig?.githubSalesUrlCurrYear,
         currMonth: appConfig?.githubSalesUrlCurrMonth
       }, leerJsonGithub);
       if (version.estado === 'esperar') {
-        setPublicandoVentas(false);
-        setTimeout(() => openModal('alert', null, 'Espere un momento', 'GitHub todavía está preparando el archivo del mes (la conversión tarda de 20 a 40 segundos). Espere un minuto y vuelva a pulsar "Publicar ventas".', true), 60);
-        return;
+        const decision = decidirTrasEsperar(esperaConversionRef.current, Date.now());
+        esperaConversionRef.current = decision.desde;
+        if (decision.accion === 'esperar') {
+          setPublicandoVentas(false);
+          setTimeout(() => openModal('alert', null, 'Espere un momento', 'GitHub todavía está preparando el archivo del mes (la conversión tarda de 20 a 40 segundos). Espere un minuto y vuelva a pulsar "Publicar ventas".\n\nSi pasados 5 minutos sigue saliendo este aviso, pulse "Publicar ventas" una vez más y se publicará de todos modos (en ese caso avise a Carlos: puede que la conversión haya fallado).', true), 60);
+          return;
+        }
+        version = {
+          estado: 'sinConversion',
+          refs: null
+        };
       }
       await Promise.race([setDoc(doc(db, getCollectionPath('config'), 'settings'), {
         ventasVersion: Date.now(),
@@ -18343,6 +18368,8 @@ function App() {
       }), new Promise((_, rechazar) => setTimeout(() => rechazar(new Error('sin respuesta')), 15000))]);
       resultado = ['Éxito', 'Listo. Los equipos que tengan la app abierta descargarán las ventas nuevas en unos instantes, y los demás al abrirla.\n\nEn el encabezado, "Ventas hasta" debe mostrar la fecha más reciente de las ventas.'];
       if (version.estado === 'sinApi') resultado[1] += '\n\nAviso: no se pudo comprobar GitHub (sin conexión o demasiadas consultas), así que se publicó como siempre. Si los datos tardan en cambiar, espere unos minutos y vuelva a pulsar "Publicar ventas".';
+      if (version.estado === 'sinConversion') resultado[1] += '\n\nAviso: GitHub no terminó de preparar el archivo del mes, así que se publicó sin esa comprobación. Si los datos no cambian, avise a Carlos: puede que la conversión haya fallado.';
+      esperaConversionRef.current = 0;
     } catch (err) {
       console.error(err);
       resultado = ['Error', 'No se pudo confirmar la publicación (¿sin conexión?). Si la conexión regresa mientras esta página sigue abierta, se enviará sola. Más tarde revisa que "Ventas hasta" se haya actualizado.'];
